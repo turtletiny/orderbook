@@ -2,11 +2,12 @@
 
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <map>
+#include <memory>
 #include <unordered_map>
 
 #include "Order.h"
-#include "Usings.h"
 
 class Orderbook
 {
@@ -15,18 +16,18 @@ public:
     Orderbook(const Orderbook&) = delete;
     Orderbook& operator=(const Orderbook&) = delete;
 
-    bool AddOrder(OrderPointer order);
-    bool CancelOrder(OrderId orderId);
-    std::size_t Size() const;
+    bool add_order(std::shared_ptr<Order> order);
+    bool cancel_order(int order_id);
+    std::size_t size() const;
 
 private:
     struct OrderEntry
     {
-        OrderPointer order_;
-        OrderPointers::iterator location_;
+        std::shared_ptr<Order> order;
+        std::list<std::shared_ptr<Order>>::iterator location;
     };
 
-    std::map<Price, OrderPointers, std::greater<Price>> bids_;
-    std::map<Price, OrderPointers, std::less<Price>> asks_;
-    std::unordered_map<OrderId, OrderEntry> orders_;
+    std::map<int, std::list<std::shared_ptr<Order>>, std::greater<int>> bids;
+    std::map<int, std::list<std::shared_ptr<Order>>, std::less<int>> asks;
+    std::unordered_map<int, OrderEntry> orders;
 };

@@ -1,32 +1,25 @@
 #pragma once
 
-#include <list>
-#include <memory>
-
 #include "Side.h"
-#include "Usings.h"
 
 class Order
 {
 public:
-    Order(OrderId orderId, Side side, Price price, Quantity quantity)
-        : orderId_{ orderId }
-        , side_{ side }
-        , price_{ price }
-        , quantity_{ quantity }
+    Order(int order_id, Side side, int price, int quantity)
+        : order_id{ order_id }
+        , side{ side }
+        , price{ price }
+        , quantity{ quantity }
     { }
 
-    OrderId GetOrderId() const { return orderId_; }
-    Side GetSide() const { return side_; }
-    Price GetPrice() const { return price_; }
-    Quantity GetQuantity() const { return quantity_; }
+    int get_order_id() const { return order_id; }
+    Side get_side() const { return side; }
+    int get_price() const { return price; }
+    int get_quantity() const { return quantity; }
 
 private:
-    OrderId orderId_;
-    Side side_;
-    Price price_;
-    Quantity quantity_;
+    int order_id;
+    Side side;
+    int price;
+    int quantity;
 };
-
-using OrderPointer = std::shared_ptr<Order>;
-using OrderPointers = std::list<OrderPointer>;

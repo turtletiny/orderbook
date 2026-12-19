@@ -2,47 +2,47 @@
 
 #include <iterator>
 
-bool Orderbook::AddOrder(OrderPointer order)
+bool Orderbook::add_order(std::shared_ptr<Order> order)
 {
-    if (!order || orders_.contains(order->GetOrderId()))
+    if (!order || orders.contains(order->get_order_id()))
         return false;
 
-    auto& level = order->GetSide() == Side::Buy
-        ? bids_[order->GetPrice()]
-        : asks_[order->GetPrice()];
+    auto& level = order->get_side() == Side::Buy
+        ? bids[order->get_price()]
+        : asks[order->get_price()];
 
     level.push_back(order);
-    orders_.emplace(order->GetOrderId(), OrderEntry{ order, std::prev(level.end()) });
+    orders.emplace(order->get_order_id(), OrderEntry{ order, std::prev(level.end()) });
 
     return true;
 }
 
-bool Orderbook::CancelOrder(OrderId orderId)
+bool Orderbook::cancel_order(int order_id)
 {
-    const auto it = orders_.find(orderId);
-    if (it == orders_.end())
+    const auto it = orders.find(order_id);
+    if (it == orders.end())
         return false;
 
     const auto [order, location] = it->second;
-    orders_.erase(it);
+    orders.erase(it);
 
-    const auto eraseFrom = [&order, &location](auto& levels)
+    const auto erase_from = [&order, &location](auto& levels)
     {
-        const auto level = levels.find(order->GetPrice());
+        const auto level = levels.find(order->get_price());
         level->second.erase(location);
         if (level->second.empty())
             levels.erase(level);
     };
 
-    if (order->GetSide() == Side::Buy)
-        eraseFrom(bids_);
+    if (order->get_side() == Side::Buy)
+        erase_from(bids);
     else
-        eraseFrom(asks_);
+        erase_from(asks);
 
     return true;
 }
 
-std::size_t Orderbook::Size() const
+std::size_t Orderbook::size() const
 {
-    return orders_.size();
+    return orders.size();
 }
