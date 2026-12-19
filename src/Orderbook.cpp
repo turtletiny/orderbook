@@ -1,11 +1,36 @@
 #include "Orderbook.h"
 
+#include <algorithm>
 #include <iterator>
 
-bool Orderbook::add_order(std::shared_ptr<Order> order)
+namespace
 {
-    if (!order || orders.contains(order->get_order_id()))
-        return false;
+std::vector<Level> summarise(const auto& side)
+{
+    std::vector<Level> result;
+    result.reserve(side.size());
+
+    for (const auto& [price, resting_orders] : side)
+    {
+        std::uint64_t quantity = 0;
+        for (const auto& order : resting_orders)
+            quantity += order->get_quantity();
+
+        result.push_back(Level{price, quantity});
+    }
+
+    return result;
+}
+}
+
+std::optional<std::vector<Trade>> Orderbook::add_order(std::shared_ptr<Order> order)
+{
+    if (!order || order->get_quantity() == 0 || orders.contains(order->get_order_id()))
+        return std::nullopt;
+
+    auto trades = match_order(*order);
+    if (order->get_quantity() == 0)
+        return trades;
 
     auto& level =
         order->get_side() == Side::Buy ? bids[order->get_price()] : asks[order->get_price()];
@@ -13,7 +38,52 @@ bool Orderbook::add_order(std::shared_ptr<Order> order)
     level.push_back(order);
     orders.emplace(order->get_order_id(), OrderEntry{order, std::prev(level.end())});
 
-    return true;
+    return trades;
+}
+
+std::vector<Trade> Orderbook::match_order(Order& incoming)
+{
+    std::vector<Trade> trades;
+    const bool is_buy = incoming.get_side() == Side::Buy;
+
+    const auto match_against = [&](auto& levels)
+    {
+        while (incoming.get_quantity() > 0 && !levels.empty())
+        {
+            const auto level = levels.begin();
+            auto& [price, resting_orders] = *level;
+
+            if (is_buy ? price > incoming.get_price() : price < incoming.get_price())
+                break;
+
+            Order& resting = *resting_orders.front();
+            const auto quantity = std::min(incoming.get_quantity(), resting.get_quantity());
+            const auto incoming_id = incoming.get_order_id();
+            const auto resting_id = resting.get_order_id();
+
+            incoming.fill(quantity);
+            resting.fill(quantity);
+            trades.push_back(Trade{.bid_order_id = is_buy ? incoming_id : resting_id,
+                                   .ask_order_id = is_buy ? resting_id : incoming_id,
+                                   .price = price,
+                                   .quantity = quantity});
+
+            if (resting.get_quantity() == 0)
+            {
+                orders.erase(resting_id);
+                resting_orders.pop_front();
+                if (resting_orders.empty())
+                    levels.erase(level);
+            }
+        }
+    };
+
+    if (is_buy)
+        match_against(asks);
+    else
+        match_against(bids);
+
+    return trades;
 }
 
 bool Orderbook::cancel_order(std::uint64_t order_id)
@@ -44,4 +114,14 @@ bool Orderbook::cancel_order(std::uint64_t order_id)
 std::size_t Orderbook::size() const
 {
     return orders.size();
+}
+
+std::vector<Level> Orderbook::get_bids() const
+{
+    return summarise(bids);
+}
+
+std::vector<Level> Orderbook::get_asks() const
+{
+    return summarise(asks);
 }
