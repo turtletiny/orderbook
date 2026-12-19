@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <map>
@@ -17,7 +18,7 @@ public:
     Orderbook& operator=(const Orderbook&) = delete;
 
     bool add_order(std::shared_ptr<Order> order);
-    bool cancel_order(int order_id);
+    bool cancel_order(std::uint64_t order_id);
     std::size_t size() const;
 
 private:
@@ -27,7 +28,7 @@ private:
         std::list<std::shared_ptr<Order>>::iterator location;
     };
 
-    std::map<int, std::list<std::shared_ptr<Order>>, std::greater<int>> bids;
-    std::map<int, std::list<std::shared_ptr<Order>>, std::less<int>> asks;
-    std::unordered_map<int, OrderEntry> orders;
+    std::map<std::int32_t, std::list<std::shared_ptr<Order>>, std::greater<std::int32_t>> bids;
+    std::map<std::int32_t, std::list<std::shared_ptr<Order>>, std::less<std::int32_t>> asks;
+    std::unordered_map<std::uint64_t, OrderEntry> orders;
 };
