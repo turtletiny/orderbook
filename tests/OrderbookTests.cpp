@@ -1,9 +1,11 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <source_location>
 #include <vector>
 
+#include "BaselineOrderbook.h"
 #include "Orderbook.h"
 
 int failures = 0;
@@ -20,7 +22,7 @@ void check(bool condition, std::source_location location = std::source_location:
 auto add(Orderbook& orderbook, std::uint64_t order_id, Side side, std::int32_t price,
          std::uint32_t quantity)
 {
-    return orderbook.add_order(std::make_shared<Order>(order_id, side, price, quantity));
+    return orderbook.add_order(Order{order_id, side, price, quantity});
 }
 
 void test_orders_rest_when_prices_do_not_cross()
@@ -72,7 +74,6 @@ void test_invalid_orders_are_rejected()
     add(orderbook, 1, Side::Buy, 100, 10);
     check(!add(orderbook, 1, Side::Sell, 100, 10));
     check(!add(orderbook, 2, Side::Buy, 100, 0));
-    check(!orderbook.add_order(nullptr));
     check(orderbook.get_bids() == std::vector<Level>{{100, 10}});
 }
 
@@ -88,6 +89,57 @@ void test_cancel()
     check(!orderbook.cancel_order(2));
 }
 
+void test_cancel_from_middle_keeps_time_priority()
+{
+    Orderbook orderbook;
+    add(orderbook, 1, Side::Buy, 100, 1);
+    add(orderbook, 2, Side::Buy, 100, 2);
+    add(orderbook, 3, Side::Buy, 100, 3);
+    check(orderbook.cancel_order(2));
+    add(orderbook, 4, Side::Buy, 100, 4);
+    check(orderbook.get_bids() == std::vector<Level>{{100, 8}});
+    check(add(orderbook, 5, Side::Sell, 100, 8) ==
+          std::vector<Trade>{{1, 5, 100, 1}, {3, 5, 100, 3}, {4, 5, 100, 4}});
+}
+
+// Replays random traffic through this book and the original implementation; every observable result
+// must agree. Ids are drawn from a small range so duplicates, re-use and missed cancels are common.
+void test_matches_baseline(std::uint32_t seed, std::int32_t price_range, std::uint64_t id_range,
+                           std::uint64_t id_stride)
+{
+    std::mt19937 rng{seed};
+    const auto random = [&rng](std::uint64_t low, std::uint64_t high)
+    { return std::uniform_int_distribution<std::uint64_t>{low, high}(rng); };
+
+    Orderbook orderbook;
+    BaselineOrderbook baseline;
+
+    for (int i = 0; i < 100'000; ++i)
+    {
+        const auto order_id = random(0, id_range) * id_stride;
+        if (random(0, 99) < 40)
+        {
+            check(orderbook.cancel_order(order_id) == baseline.cancel_order(order_id));
+        }
+        else
+        {
+            const auto side = random(0, 1) == 0 ? Side::Buy : Side::Sell;
+            // Centred on zero so negative prices are covered.
+            const auto price = static_cast<std::int32_t>(random(0, 2 * price_range)) - price_range;
+            const auto quantity = static_cast<std::uint32_t>(random(0, 50));
+            check(add(orderbook, order_id, side, price, quantity) ==
+                  baseline.add_order(std::make_shared<Order>(order_id, side, price, quantity)));
+        }
+
+        check(orderbook.size() == baseline.size());
+        if (i % 16 == 0)
+        {
+            check(orderbook.get_bids() == baseline.get_bids());
+            check(orderbook.get_asks() == baseline.get_asks());
+        }
+    }
+}
+
 int main()
 {
     test_orders_rest_when_prices_do_not_cross();
@@ -96,6 +148,11 @@ int main()
     test_best_price_then_oldest_order_matches_first();
     test_invalid_orders_are_rejected();
     test_cancel();
+    test_cancel_from_middle_keeps_time_priority();
+    test_matches_baseline(1, 5, 200, 1);
+    test_matches_baseline(2, 100, 5'000, 1);
+    test_matches_baseline(3, 1'000, 5'000, std::uint64_t{1} << 40);
+    test_matches_baseline(4, 20, 50, 0x0123456789ABCDEF);
 
     if (failures == 0)
         std::cout << "all tests passed\n";

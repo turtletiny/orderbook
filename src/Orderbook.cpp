@@ -1,42 +1,27 @@
 #include "Orderbook.h"
 
 #include <algorithm>
-#include <iterator>
+#include <ranges>
 
 namespace
 {
-std::vector<Level> summarise(const auto& side)
+// First entry at least as good as the price; ladders run from worst to best.
+auto find_price(auto& ladder, Side side, std::int32_t price)
 {
-    std::vector<Level> result;
-    result.reserve(side.size());
-
-    for (const auto& [price, resting_orders] : side)
-    {
-        std::uint64_t quantity = 0;
-        for (const auto& order : resting_orders)
-            quantity += order->get_quantity();
-
-        result.push_back(Level{price, quantity});
-    }
-
-    return result;
+    return std::ranges::partition_point(
+        ladder, [side, price](const auto& entry)
+        { return side == Side::Buy ? entry.price < price : entry.price > price; });
 }
 }
 
-std::optional<std::vector<Trade>> Orderbook::add_order(std::shared_ptr<Order> order)
+std::optional<std::vector<Trade>> Orderbook::add_order(Order order)
 {
-    if (!order || order->get_quantity() == 0 || orders.contains(order->get_order_id()))
+    if (order.get_quantity() == 0 || order_index.contains(order.get_order_id()))
         return std::nullopt;
 
-    auto trades = match_order(*order);
-    if (order->get_quantity() == 0)
-        return trades;
-
-    auto& level =
-        order->get_side() == Side::Buy ? bids[order->get_price()] : asks[order->get_price()];
-
-    level.push_back(order);
-    orders.emplace(order->get_order_id(), OrderEntry{order, std::prev(level.end())});
+    auto trades = match_order(order);
+    if (order.get_quantity() > 0)
+        rest_order(order);
 
     return trades;
 }
@@ -45,75 +30,110 @@ std::vector<Trade> Orderbook::match_order(Order& incoming)
 {
     std::vector<Trade> trades;
     const bool is_buy = incoming.get_side() == Side::Buy;
+    const auto incoming_id = incoming.get_order_id();
+    Ladder& ladder = is_buy ? asks : bids;
 
-    const auto match_against = [&](auto& levels)
+    while (incoming.get_quantity() > 0 && !ladder.empty())
     {
-        while (incoming.get_quantity() > 0 && !levels.empty())
+        const auto [price, level_slot] = ladder.back();
+        if (is_buy ? price > incoming.get_price() : price < incoming.get_price())
+            break;
+
+        PriceLevel& level = levels[level_slot];
+        while (incoming.get_quantity() > 0 && level.oldest != none)
         {
-            const auto level = levels.begin();
-            auto& [price, resting_orders] = *level;
-
-            if (is_buy ? price > incoming.get_price() : price < incoming.get_price())
-                break;
-
-            Order& resting = *resting_orders.front();
-            const auto quantity = std::min(incoming.get_quantity(), resting.get_quantity());
-            const auto incoming_id = incoming.get_order_id();
-            const auto resting_id = resting.get_order_id();
+            const std::uint32_t slot = level.oldest;
+            RestingOrder& resting = resting_orders[slot];
+            const auto quantity = std::min(incoming.get_quantity(), resting.quantity);
 
             incoming.fill(quantity);
-            resting.fill(quantity);
-            trades.push_back(Trade{.bid_order_id = is_buy ? incoming_id : resting_id,
-                                   .ask_order_id = is_buy ? resting_id : incoming_id,
+            resting.quantity -= quantity;
+            level.quantity -= quantity;
+            trades.push_back(Trade{.bid_order_id = is_buy ? incoming_id : resting.order_id,
+                                   .ask_order_id = is_buy ? resting.order_id : incoming_id,
                                    .price = price,
                                    .quantity = quantity});
 
-            if (resting.get_quantity() == 0)
+            if (resting.quantity == 0)
             {
-                orders.erase(resting_id);
-                resting_orders.pop_front();
-                if (resting_orders.empty())
-                    levels.erase(level);
+                level.oldest = resting.next;
+                if (level.oldest != none)
+                    resting_orders[level.oldest].previous = none;
+                order_index.take(resting.order_id);
+                resting_orders.release(slot);
             }
         }
-    };
 
-    if (is_buy)
-        match_against(asks);
-    else
-        match_against(bids);
+        if (level.oldest == none)
+        {
+            levels.release(level_slot);
+            ladder.pop_back();
+        }
+    }
 
     return trades;
 }
 
+void Orderbook::rest_order(const Order& order)
+{
+    const std::uint32_t level_slot = find_or_create_level(order.get_side(), order.get_price());
+    PriceLevel& level = levels[level_slot];
+
+    const std::uint32_t slot = resting_orders.acquire({.order_id = order.get_order_id(),
+                                                       .quantity = order.get_quantity(),
+                                                       .level = level_slot,
+                                                       .previous = level.newest,
+                                                       .next = none});
+    if (level.newest != none)
+        resting_orders[level.newest].next = slot;
+    else
+        level.oldest = slot;
+
+    level.newest = slot;
+    level.quantity += order.get_quantity();
+    order_index.insert(order.get_order_id(), slot);
+}
+
+std::uint32_t Orderbook::find_or_create_level(Side side, std::int32_t price)
+{
+    Ladder& ladder = side == Side::Buy ? bids : asks;
+    const auto it = find_price(ladder, side, price);
+    if (it != ladder.end() && it->price == price)
+        return it->level;
+
+    const std::uint32_t slot = levels.acquire(
+        {.quantity = 0, .oldest = none, .newest = none, .price = price, .side = side});
+    ladder.insert(it, LadderEntry{price, slot});
+    return slot;
+}
+
 bool Orderbook::cancel_order(std::uint64_t order_id)
 {
-    const auto it = orders.find(order_id);
-    if (it == orders.end())
+    const std::uint32_t slot = order_index.take(order_id);
+    if (slot == OrderIndex::not_found)
         return false;
 
-    const auto [order, location] = it->second;
-    orders.erase(it);
+    const RestingOrder& order = resting_orders[slot];
+    PriceLevel& level = levels[order.level];
 
-    const auto erase_from = [&order, &location](auto& levels)
+    (order.previous != none ? resting_orders[order.previous].next : level.oldest) = order.next;
+    (order.next != none ? resting_orders[order.next].previous : level.newest) = order.previous;
+    level.quantity -= order.quantity;
+
+    if (level.oldest == none)
     {
-        const auto level = levels.find(order->get_price());
-        level->second.erase(location);
-        if (level->second.empty())
-            levels.erase(level);
-    };
+        Ladder& ladder = level.side == Side::Buy ? bids : asks;
+        ladder.erase(find_price(ladder, level.side, level.price));
+        levels.release(order.level);
+    }
 
-    if (order->get_side() == Side::Buy)
-        erase_from(bids);
-    else
-        erase_from(asks);
-
+    resting_orders.release(slot);
     return true;
 }
 
 std::size_t Orderbook::size() const
 {
-    return orders.size();
+    return order_index.size();
 }
 
 std::vector<Level> Orderbook::get_bids() const
@@ -124,4 +144,15 @@ std::vector<Level> Orderbook::get_bids() const
 std::vector<Level> Orderbook::get_asks() const
 {
     return summarise(asks);
+}
+
+std::vector<Level> Orderbook::summarise(const Ladder& ladder) const
+{
+    std::vector<Level> result;
+    result.reserve(ladder.size());
+
+    for (const auto& [price, slot] : ladder | std::views::reverse)
+        result.push_back(Level{price, levels[slot].quantity});
+
+    return result;
 }

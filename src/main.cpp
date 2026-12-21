@@ -1,7 +1,6 @@
 #include <cstdint>
 #include <format>
 #include <iostream>
-#include <memory>
 #include <ranges>
 #include <string_view>
 
@@ -25,8 +24,7 @@ void submit(Orderbook& orderbook, std::uint64_t order_id, Side side, std::int32_
     const std::string_view side_name = side == Side::Buy ? "buy" : "sell";
     std::cout << std::format("{} #{}: {} @ {}\n", side_name, order_id, quantity, price);
 
-    const auto trades =
-        orderbook.add_order(std::make_shared<Order>(order_id, side, price, quantity));
+    const auto trades = orderbook.add_order(Order{order_id, side, price, quantity});
 
     if (!trades)
         std::cout << "  rejected\n";
